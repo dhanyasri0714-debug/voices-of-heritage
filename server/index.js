@@ -1,6 +1,6 @@
+import express from "express";
+import cors from "cors";
 import { supabase } from "./supabase.js";
-const express = require("express");
-const cors = require("cors");
 
 const app = express();
 app.use(cors());
@@ -71,7 +71,11 @@ let records = [
 ];
 
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, service: "voices-of-heritage-api" });
+  res.json({
+    ok: true,
+    service: "voices-of-heritage-api",
+    database: supabase ? "supabase" : "in-memory"
+  });
 });
 
 app.get("/api/languages", (_req, res) => {
@@ -79,7 +83,7 @@ app.get("/api/languages", (_req, res) => {
 });
 
 app.get("/api/records", (req, res) => {
-  const viewerRole = req.query.role || "public"; // public | community | family | reviewer
+  const viewerRole = req.query.role || "public";
   const visible = records.filter((item) => {
     if (viewerRole === "reviewer") return true;
     if (viewerRole === "public") {
@@ -142,7 +146,7 @@ app.post("/api/records", (req, res) => {
 });
 
 app.patch("/api/records/:id/review", (req, res) => {
-  const { action, accessLevel } = req.body; // approve | reject | restrict
+  const { action, accessLevel } = req.body;
   const record = records.find((r) => r.id === req.params.id);
   if (!record) return res.status(404).json({ error: "Record not found" });
 
@@ -163,7 +167,7 @@ app.patch("/api/records/:id/review", (req, res) => {
 
 const PORT = process.env.PORT || 4000;
 
-if (process.env.NODE_ENV !== "production") {
+if (!process.env.VERCEL && process.env.NODE_ENV !== "production") {
   app.listen(PORT, () => {
     console.log(`Voices of Heritage API running on http://localhost:${PORT}`);
   });
