@@ -1,6 +1,26 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
+
+const TABS = [
+  { id: "library", label: "Language Library" },
+  { id: "map", label: "Approximate Map" },
+  { id: "contribute", label: "Contribute (Consent)" },
+  { id: "reviewer", label: "Reviewer Queue" },
+];
+
+const ACCESS_LABELS = {
+  private: "Private",
+  family: "Family",
+  community: "Community",
+  public: "Public",
+};
+
+const STATUS_LABELS = {
+  approved: "Approved",
+  pending_review: "Pending Review",
+  rejected: "Needs Revision",
+};
 
 export default function App() {
   const [tab, setTab] = useState("library");
@@ -10,6 +30,9 @@ export default function App() {
   const [records, setRecords] = useState([]);
   const [selectedPin, setSelectedPin] = useState(null);
   const [statusMsg, setStatusMsg] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const [form, setForm] = useState({
     language: "Irula (Sample)",
@@ -18,237 +41,777 @@ export default function App() {
     word: "",
     meaning: "",
     exampleSentence: "",
-    assistedTranscript: "",
     accessLevel: "community",
-    consentConfirmed: false
+    consentConfirmed: false,
   });
 
-  async function loadData(currentRole = role) {
-    const [langRes, recRes] = await Promise.all([
-      fetch(`${API}/languages`),
-      fetch(`${API}/records?role=${encodeURIComponent(currentRole)}`)
-    ]);
-    const langData = await langRes.json();
-    const recData = await recRes.json();
-    setLanguages(langData.languages || []);
-    setRecords(recData.records || []);
-    if (!selectedPin && langData.languages?.length) {
-      setSelectedPin(langData.languages[0]);
+  async function loadLanguages() {
+    const res = await fetch(`${API}/languages`);
+    if (!res.ok) {
+      throw new Error("Unable to load language profiles.");
     }
+    const data = await res.json();
+    const list = Array.isArray(data.languages) ? data.languages : [];
+    setLanguages(list);
+    if (list.length > 0) {
+      setSelectedPin((prev) => prev || list[0]);
+    }
+  }
+
+  async function loadRecords(activeRole = role) {
+    const res = await fetch(`${API}/records?role=${encodeURIComponent(activeRole)}`);
+    if (!res.ok) {
+      throw new Error("Unable to load archive records right now. Please refresh and try again.");
+    }
+    const data = await res.json();
+    setRecords(Array.isArray(data.records) ? data.records : []);
   }
 
   useEffect(() => {
-    loadData(role).catch(() => setStatusMsg("Start the backend server on port 4000 first."));
+    let active = true;
+    setLoading(true);
+    setErrorMsg("");
+
+    Promise.all([loadLanguages(), loadRecords(role)])
+      .catch((err) => {
+        if (active) {
+          setErrorMsg(
+            err?.message || "Unable to load archive data right now. Please refresh and try again."
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, [role]);
 
-  async function handleSubmit(e) {
+  const filteredRecords = useMemo(() => {
+    if (selectedLang === "all") return records;
+    return records.filter((item) => item.language === selectedLang);
+  }, [records, selectedLang]);
+
+  async function handleContributeSubmit(e) {
     e.preventDefault();
     setStatusMsg("");
-    const res = await fetch(`${API}/records`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(form)
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setStatusMsg(data.error || "Submission failed");
+    setErrorMsg("");
+
+    if (!form.consentConfirmed) {
+      setErrorMsg("Please confirm speaker/community consent before submitting.");
       return;
     }
-    setStatusMsg(`Submitted ${data.record.id} for review.`);
-    setForm({ ...form, word: "", meaning: "", exampleSentence: "", assistedTranscript: "" });
-    await loadData(role);
-    setTab("review");
+
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API}/records`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(form),
+      });
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok) {
+        throw new Error(data.error || "Could not submit entry.");
+      }
+
+      setStatusMsg(`Submitted ${data.record?.id || "entry"} for community review.`);
+      setForm((prev) => ({
+        ...prev,
+        dialect: "",
+        place: "",
+        word: "",
+        meaning: "",
+        exampleSentence: "",
+        consentConfirmed: false,
+      }));
+      await loadRecords(role);
+      setTab("reviewer");
+    } catch (err) {
+      setErrorMsg(err?.message || "Submission failed. Please check your fields and try again.");
+    } finally {
+      setSubmitting(false);
+    }
   }
 
-  async function handleReview(id, action, accessLevel) {
-    await fetch(`${API}/records/${id}/review`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action, accessLevel })
-    });
-    await loadData(role);
+  async function handleReviewDecision(recordId, decision) {
+    setStatusMsg("");
+    setErrorMsg("");
+    try {
+      const res = await fetch(`${API}/records/${encodeURIComponent(recordId)}/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Could not update review status.");
+      }
+      setStatusMsg(`Record ${recordId} marked as ${decision}.`);
+      await loadRecords(role);
+    } catch (err) {
+      setErrorMsg(err?.message || "Review update failed.");
+    }
   }
-
-  const filteredRecords =
-    selectedLang === "all" ? records : records.filter((r) => r.language === selectedLang);
 
   return (
-    <div style={{ fontFamily: "system-ui, sans-serif", maxWidth: 980, margin: "0 auto", padding: 24 }}>
-      <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
-        <div>
-          <h1 style={{ margin: 0 }}>Voices of Heritage</h1>
-          <p style={{ margin: "4px 0 0", color: "#555" }}>
-            Community-controlled endangered language archive, map &amp; learning starter
-          </p>
-        </div>
+    <div style={styles.page}>
+      <div style={styles.container}>
+        <header style={styles.header}>
+          <div style={styles.headerTop}>
+            <div>
+              <p style={styles.eyebrow}>Consent-First Linguistic Archive</p>
+              <h1 style={styles.title}>Voices of Heritage</h1>
+              <p style={styles.subtitle}>
+                Community-controlled endangered language archive, approximate map, and review workspace.
+              </p>
+            </div>
 
-        <label>
-          Viewer perspective:{" "}
-          <select value={role} onChange={(e) => setRole(e.target.value)}>
-            <option value="public">Public Visitor</option>
-            <option value="community">Community Member</option>
-            <option value="family">Family Access</option>
-            <option value="reviewer">Authorized Reviewer</option>
-          </select>
-        </label>
-      </header>
-
-      <nav style={{ display: "flex", gap: 8, margin: "18px 0" }}>
-        {["library", "map", "contribute", "review"].map((t) => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            style={{
-              padding: "8px 14px",
-              cursor: "pointer",
-              fontWeight: tab === t ? 700 : 400
-            }}
-          >
-            {t === "library" && "Language Library"}
-            {t === "map" && "Approximate Map"}
-            {t === "contribute" && "Contribute (Consent)"}
-            {t === "review" && "Reviewer Queue"}
-          </button>
-        ))}
-      </nav>
-
-      {statusMsg && (
-        <div style={{ padding: 10, background: "#eef6ff", border: "1px solid #9ec5fe", marginBottom: 16 }}>
-          {statusMsg}
-        </div>
-      )}
-
-      {tab === "library" && (
-        <section>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12 }}>
-            {languages.map((lang) => (
-              <div key={lang.id} style={{ border: "1px solid #ccc", borderRadius: 8, padding: 14 }}>
-                <h3 style={{ marginTop: 0 }}>{lang.name}</h3>
-                <p><strong>Family:</strong> {lang.family}</p>
-                <p><strong>Region:</strong> {lang.region}</p>
-                <p>{lang.history}</p>
-                <p style={{ color: "#444" }}>{lang.culture}</p>
-              </div>
-            ))}
-          </div>
-
-          <div style={{ marginTop: 24, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <h2 style={{ margin: 0 }}>Dictionary &amp; Archive Records</h2>
-            <select value={selectedLang} onChange={(e) => setSelectedLang(e.target.value)}>
-              <option value="all">All Languages</option>
-              {languages.map((l) => (
-                <option key={l.id} value={l.name}>{l.name}</option>
-              ))}
-            </select>
-          </div>
-
-          <div style={{ display: "grid", gap: 12, marginTop: 12 }}>
-            {filteredRecords.map((r) => (
-              <article key={r.id} style={{ border: "1px solid #ddd", borderRadius: 8, padding: 14 }}>
-                <div style={{ display: "flex", justifyContent: "space-between" }}>
-                  <strong>{r.id}: {r.word}</strong>
-                  <span>Access: <strong>{r.accessLevel}</strong> | Status: <strong>{r.status}</strong></span>
-                </div>
-                <p style={{ margin: "6px 0" }}>Meaning: {r.meaning} — <em>{r.language} ({r.dialect})</em></p>
-                <p style={{ margin: "4px 0", fontSize: 14 }}>Original audio key: <code>{r.audioOriginalKey}</code></p>
-                <p style={{ margin: "4px 0", fontSize: 14 }}>
-                  Transcript ({r.transcript.source}, verified={String(r.transcript.verified)}): {r.transcript.text}
-                </p>
-              </article>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {tab === "map" && (
-        <section>
-          <p style={{ color: "#555" }}>
-            Boundaries are approximate because dialect regions overlap. Select a marker to compare.
-          </p>
-          <div style={{ position: "relative", height: 320, border: "1px solid #888", borderRadius: 8, background: "#f4f7f2" }}>
-            {languages.map((lang) => (
-              <button
-                key={lang.id}
-                onClick={() => setSelectedPin(lang)}
-                style={{
-                  position: "absolute",
-                  left: `${lang.coords.x}%`,
-                  top: `${lang.coords.y}%`,
-                  transform: "translate(-50%, -50%)",
-                  padding: "6px 10px",
-                  borderRadius: 999,
-                  cursor: "pointer"
-                }}
+            <label style={styles.roleBox}>
+              <span style={styles.roleLabel}>Viewer perspective</span>
+              <select
+                value={role}
+                onChange={(e) => setRole(e.target.value)}
+                style={styles.select}
               >
-                {lang.name}
-              </button>
-            ))}
+                <option value="public">Public Visitor</option>
+                <option value="community">Community Member</option>
+                <option value="family">Family / Circle</option>
+                <option value="reviewer">Authorized Reviewer</option>
+              </select>
+            </label>
           </div>
-          {selectedPin && (
-            <div style={{ marginTop: 16, border: "1px solid #ccc", borderRadius: 8, padding: 14 }}>
-              <h3 style={{ marginTop: 0 }}>{selectedPin.name}</h3>
-              <p>{selectedPin.region}</p>
-              <p>{selectedPin.culture}</p>
-            </div>
-          )}
-        </section>
-      )}
 
-      {tab === "contribute" && (
-        <form onSubmit={handleSubmit} style={{ display: "grid", gap: 10, maxWidth: 540 }}>
-          <label>
-            Language
-            <select value={form.language} onChange={(e) => setForm({ ...form, language: e.target.value })}>
-              <option value="Irula (Sample)">Irula (Sample)</option>
-              <option value="Kurumba (Sample)">Kurumba (Sample)</option>
-            </select>
-          </label>
-          <input placeholder="Dialect (e.g., Village Cluster A)" value={form.dialect} onChange={(e) => setForm({ ...form, dialect: e.target.value })} />
-          <input placeholder="Approximate place" value={form.place} onChange={(e) => setForm({ ...form, place: e.target.value })} />
-          <input required placeholder="Word or phrase" value={form.word} onChange={(e) => setForm({ ...form, word: e.target.value })} />
-          <input required placeholder="Meaning" value={form.meaning} onChange={(e) => setForm({ ...form, meaning: e.target.value })} />
-          <input placeholder="Example sentence" value={form.exampleSentence} onChange={(e) => setForm({ ...form, exampleSentence: e.target.value })} />
-          <input placeholder="Optional assisted transcript (kept separate)" value={form.assistedTranscript} onChange={(e) => setForm({ ...form, assistedTranscript: e.target.value })} />
-          <label>
-            Access level
-            <select value={form.accessLevel} onChange={(e) => setForm({ ...form, accessLevel: e.target.value })}>
-              <option value="private">private</option>
-              <option value="family">family</option>
-              <option value="community">community</option>
-              <option value="public">public</option>
-            </select>
-          </label>
-          <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <input
-              type="checkbox"
-              checked={form.consentConfirmed}
-              onChange={(e) => setForm({ ...form, consentConfirmed: e.target.checked })}
-            />
-            I confirm contributor consent and attribution rules before submission.
-          </label>
-          <button type="submit" style={{ padding: "10px 16px", cursor: "pointer" }}>
-            Submit for Review
-          </button>
-        </form>
-      )}
+          <nav style={styles.nav} aria-label="Primary sections">
+            {TABS.map((item) => {
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  style={{
+                    ...styles.navBtn,
+                    ...(active ? styles.navBtnActive : null),
+                  }}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+        </header>
 
-      {tab === "review" && (
-        <section style={{ display: "grid", gap: 12 }}>
-          {records.map((r) => (
-            <div key={r.id} style={{ border: "1px solid #ccc", borderRadius: 8, padding: 14 }}>
-              <strong>{r.id} — {r.word}</strong> ({r.language}) | Status: {r.status} | Access: {r.accessLevel}
-              <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
-                <button onClick={() => handleReview(r.id, "approve")}>Approve</button>
-                <button onClick={() => handleReview(r.id, "reject")}>Send Back</button>
-                <button onClick={() => handleReview(r.id, "restrict", "private")}>Restrict to Private</button>
+        {errorMsg && (
+          <div role="alert" style={styles.errorBanner}>
+            {errorMsg}
+          </div>
+        )}
+
+        {statusMsg && (
+          <div role="status" style={styles.statusBanner}>
+            {statusMsg}
+          </div>
+        )}
+
+        {tab === "library" && (
+          <section style={styles.section}>
+            <div style={styles.sectionHeader}>
+              <div>
+                <h2 style={styles.sectionTitle}>Dictionary &amp; Archive Records</h2>
+                <p style={styles.sectionMeta}>
+                  Showing {filteredRecords.length} {filteredRecords.length === 1 ? "record" : "records"}
+                </p>
               </div>
-              <ul style={{ marginBottom: 0, fontSize: 13 }}>
-                {(r.auditLog || []).map((entry, idx) => <li key={idx}>{entry}</li>)}
-              </ul>
+
+              <select
+                aria-label="Filter by language"
+                value={selectedLang}
+                onChange={(e) => setSelectedLang(e.target.value)}
+                style={styles.select}
+              >
+                <option value="all">All Languages</option>
+                {languages.map((lang) => (
+                  <option key={lang.id} value={lang.name}>
+                    {lang.name}
+                  </option>
+                ))}
+              </select>
             </div>
-          ))}
-        </section>
-      )}
+
+            {loading ? (
+              <div style={styles.emptyCard}>Loading archive records…</div>
+            ) : filteredRecords.length === 0 ? (
+              <div style={styles.emptyCard}>
+                No records are visible under the current perspective and filter.
+              </div>
+            ) : (
+              <div style={styles.grid}>
+                {filteredRecords.map((rec) => (
+                  <article key={rec.id} style={styles.card}>
+                    <div style={styles.cardTop}>
+                      <span style={styles.pill}>{rec.language}</span>
+                      <span style={styles.badge}>
+                        {ACCESS_LABELS[rec.accessLevel] || rec.accessLevel} ·{" "}
+                        {STATUS_LABELS[rec.status] || rec.status}
+                      </span>
+                    </div>
+
+                    <h3 style={styles.word}>{rec.word}</h3>
+                    <p style={styles.meaning}>{rec.meaning}</p>
+
+                    {rec.exampleSentence && (
+                      <p style={styles.quote}>“{rec.exampleSentence}”</p>
+                    )}
+
+                    <dl style={styles.metaList}>
+                      {rec.dialect && (
+                        <>
+                          <dt style={styles.dt}>Dialect</dt>
+                          <dd style={styles.dd}>{rec.dialect}</dd>
+                        </>
+                      )}
+                      {rec.place && (
+                        <>
+                          <dt style={styles.dt}>Location</dt>
+                          <dd style={styles.dd}>{rec.place}</dd>
+                        </>
+                      )}
+                      {rec.transcript?.text && (
+                        <>
+                          <dt style={styles.dt}>Transcript</dt>
+                          <dd style={styles.dd}>{rec.transcript.text}</dd>
+                        </>
+                      )}
+                    </dl>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {tab === "map" && (
+          <section style={styles.section}>
+            <div style={styles.sectionHeader}>
+              <div>
+                <h2 style={styles.sectionTitle}>Approximate Regional Context</h2>
+                <p style={styles.sectionMeta}>
+                  Pins are intentionally generalized to protect speaker privacy.
+                </p>
+              </div>
+            </div>
+
+            <div style={styles.mapLayout}>
+              <div style={styles.mapCanvas}>
+                {languages.map((lang) => {
+                  const isSelected = selectedPin?.id === lang.id;
+                  return (
+                    <button
+                      key={lang.id}
+                      type="button"
+                      onClick={() => setSelectedPin(lang)}
+                      style={{
+                        ...styles.pin,
+                        left: `${lang.coords?.x ?? 50}%`,
+                        top: `${lang.coords?.y ?? 50}%`,
+                        ...(isSelected ? styles.pinActive : null),
+                      }}
+                    >
+                      {lang.name}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <aside style={styles.card}>
+                {selectedPin ? (
+                  <>
+                    <span style={styles.pill}>{selectedPin.family || "Language Profile"}</span>
+                    <h3 style={styles.word}>{selectedPin.name}</h3>
+                    <p style={styles.meaning}>{selectedPin.region}</p>
+                    <p style={styles.bodyText}>{selectedPin.history}</p>
+                    <p style={styles.bodyText}>{selectedPin.culture}</p>
+                  </>
+                ) : (
+                  <p style={styles.bodyText}>Select a region pin to view cultural notes.</p>
+                )}
+              </aside>
+            </div>
+          </section>
+        )}
+
+        {tab === "contribute" && (
+          <section style={styles.section}>
+            <h2 style={styles.sectionTitle}>Contribute an Entry</h2>
+            <p style={styles.sectionMeta}>
+              Every submission enters the review queue with explicit access-tier controls.
+            </p>
+
+            <form onSubmit={handleContributeSubmit} style={styles.form}>
+              <div style={styles.formGrid}>
+                <label style={styles.field}>
+                  <span style={styles.fieldLabel}>Language</span>
+                  <input
+                    required
+                    value={form.language}
+                    onChange={(e) => setForm({ ...form, language: e.target.value })}
+                    style={styles.input}
+                  />
+                </label>
+
+                <label style={styles.field}>
+                  <span style={styles.fieldLabel}>Access Tier</span>
+                  <select
+                    value={form.accessLevel}
+                    onChange={(e) => setForm({ ...form, accessLevel: e.target.value })}
+                    style={styles.input}
+                  >
+                    <option value="private">Private</option>
+                    <option value="family">Family</option>
+                    <option value="community">Community</option>
+                    <option value="public">Public</option>
+                  </select>
+                </label>
+
+                <label style={styles.field}>
+                  <span style={styles.fieldLabel}>Word or Phrase</span>
+                  <input
+                    required
+                    value={form.word}
+                    onChange={(e) => setForm({ ...form, word: e.target.value })}
+                    style={styles.input}
+                  />
+                </label>
+
+                <label style={styles.field}>
+                  <span style={styles.fieldLabel}>Meaning</span>
+                  <input
+                    required
+                    value={form.meaning}
+                    onChange={(e) => setForm({ ...form, meaning: e.target.value })}
+                    style={styles.input}
+                  />
+                </label>
+
+                <label style={styles.field}>
+                  <span style={styles.fieldLabel}>Dialect / Cluster</span>
+                  <input
+                    value={form.dialect}
+                    onChange={(e) => setForm({ ...form, dialect: e.target.value })}
+                    style={styles.input}
+                  />
+                </label>
+
+                <label style={styles.field}>
+                  <span style={styles.fieldLabel}>Approximate Area</span>
+                  <input
+                    value={form.place}
+                    onChange={(e) => setForm({ ...form, place: e.target.value })}
+                    style={styles.input}
+                  />
+                </label>
+              </div>
+
+              <label style={styles.field}>
+                <span style={styles.fieldLabel}>Example Sentence / Context</span>
+                <textarea
+                  rows={3}
+                  value={form.exampleSentence}
+                  onChange={(e) => setForm({ ...form, exampleSentence: e.target.value })}
+                  style={styles.textarea}
+                />
+              </label>
+
+              <label style={styles.checkboxRow}>
+                <input
+                  type="checkbox"
+                  checked={form.consentConfirmed}
+                  onChange={(e) => setForm({ ...form, consentConfirmed: e.target.checked })}
+                />
+                <span>
+                  I confirm informed consent from the speaker or community steward for this access level.
+                </span>
+              </label>
+
+              <button type="submit" disabled={submitting} style={styles.primaryBtn}>
+                {submitting ? "Submitting…" : "Submit for Review"}
+              </button>
+            </form>
+          </section>
+        )}
+
+        {tab === "reviewer" && (
+          <section style={styles.section}>
+            <h2 style={styles.sectionTitle}>Reviewer Queue</h2>
+            <p style={styles.sectionMeta}>
+              Verify transcripts, consent tags, and publication readiness.
+            </p>
+
+            <div style={styles.grid}>
+              {records.map((rec) => (
+                <article key={rec.id} style={styles.card}>
+                  <div style={styles.cardTop}>
+                    <span style={styles.pill}>{rec.id}</span>
+                    <span style={styles.badge}>{STATUS_LABELS[rec.status] || rec.status}</span>
+                  </div>
+                  <h3 style={styles.word}>{rec.word}</h3>
+                  <p style={styles.meaning}>
+                    {rec.language} · {rec.meaning}
+                  </p>
+                  {Array.isArray(rec.auditLog) && rec.auditLog.length > 0 && (
+                    <ul style={styles.auditList}>
+                      {rec.auditLog.map((entry, i) => (
+                        <li key={i}>{entry}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {role === "reviewer" && (
+                    <div style={styles.actionRow}>
+                      <button
+                        type="button"
+                        onClick={() => handleReviewDecision(rec.id, "approved")}
+                        style={styles.approveBtn}
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleReviewDecision(rec.id, "rejected")}
+                        style={styles.secondaryBtn}
+                      >
+                        Request Revision
+                      </button>
+                    </div>
+                  )}
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
     </div>
   );
 }
+
+const styles = {
+  page: {
+    minHeight: "100vh",
+    background: "#f6f4ef",
+    color: "#1c2421",
+    fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif",
+    padding: "32px 20px 64px",
+  },
+  container: {
+    maxWidth: "1040px",
+    margin: "0 auto",
+  },
+  header: {
+    background: "#ffffff",
+    border: "1px solid #e3dfd5",
+    borderRadius: "16px",
+    padding: "24px",
+    boxShadow: "0 6px 24px rgba(28, 36, 33, 0.05)",
+    marginBottom: "20px",
+  },
+  headerTop: {
+    display: "flex",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    gap: "16px",
+    marginBottom: "20px",
+  },
+  eyebrow: {
+    margin: "0 0 6px",
+    fontSize: "12px",
+    fontWeight: 600,
+    letterSpacing: "0.08em",
+    textTransform: "uppercase",
+    color: "#6b5b3e",
+  },
+  title: {
+    margin: 0,
+    fontSize: "32px",
+    lineHeight: 1.15,
+    fontWeight: 700,
+    color: "#16201d",
+  },
+  subtitle: {
+    margin: "8px 0 0",
+    fontSize: "15px",
+    color: "#52605b",
+  },
+  roleBox: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+    minWidth: "210px",
+  },
+  roleLabel: {
+    fontSize: "12px",
+    fontWeight: 600,
+    color: "#52605b",
+  },
+  select: {
+    padding: "10px 12px",
+    borderRadius: "10px",
+    border: "1px solid #cfc9bc",
+    background: "#faf9f6",
+    color: "#1c2421",
+    fontSize: "14px",
+  },
+  nav: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: "8px",
+    borderTop: "1px solid #ece8de",
+    paddingTop: "16px",
+  },
+  navBtn: {
+    padding: "10px 16px",
+    borderRadius: "999px",
+    border: "1px solid #d8d2c5",
+    background: "#faf9f6",
+    color: "#2a3531",
+    fontSize: "14px",
+    fontWeight: 500,
+    cursor: "pointer",
+  },
+  navBtnActive: {
+    background: "#1f4d3e",
+    borderColor: "#1f4d3e",
+    color: "#ffffff",
+  },
+  errorBanner: {
+    background: "#fdf2f2",
+    border: "1px solid #e7b8b8",
+    color: "#8f1d1d",
+    borderRadius: "12px",
+    padding: "12px 16px",
+    marginBottom: "16px",
+    fontSize: "14px",
+  },
+  statusBanner: {
+    background: "#eef7f2",
+    border: "1px solid #b8dcc8",
+    color: "#18533d",
+    borderRadius: "12px",
+    padding: "12px 16px",
+    marginBottom: "16px",
+    fontSize: "14px",
+  },
+  section: {
+    background: "#ffffff",
+    border: "1px solid #e3dfd5",
+    borderRadius: "16px",
+    padding: "24px",
+    boxShadow: "0 6px 24px rgba(28, 36, 33, 0.04)",
+  },
+  sectionHeader: {
+    display: "flex",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: "12px",
+    marginBottom: "20px",
+  },
+  sectionTitle: {
+    margin: 0,
+    fontSize: "20px",
+    fontWeight: 650,
+  },
+  sectionMeta: {
+    margin: "4px 0 0",
+    fontSize: "14px",
+    color: "#5f6d68",
+  },
+  grid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(290px, 1fr))",
+    gap: "16px",
+  },
+  card: {
+    border: "1px solid #e6e1d7",
+    borderRadius: "14px",
+    padding: "18px",
+    background: "#fcfbf9",
+  },
+  emptyCard: {
+    border: "1px dashed #d5cfc2",
+    borderRadius: "14px",
+    padding: "28px",
+    textAlign: "center",
+    color: "#5f6d68",
+  },
+  cardTop: {
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: "8px",
+    marginBottom: "12px",
+  },
+  pill: {
+    fontSize: "12px",
+    fontWeight: 600,
+    padding: "4px 10px",
+    borderRadius: "999px",
+    background: "#e7efe9",
+    color: "#1f4d3e",
+  },
+  badge: {
+    fontSize: "12px",
+    color: "#5b6561",
+  },
+  word: {
+    margin: "0 0 4px",
+    fontSize: "20px",
+    fontWeight: 700,
+  },
+  meaning: {
+    margin: "0 0 10px",
+    fontSize: "14px",
+    color: "#47544f",
+  },
+  quote: {
+    margin: "0 0 12px",
+    paddingLeft: "12px",
+    borderLeft: "2px solid #c5b48c",
+    fontSize: "14px",
+    color: "#333f3b",
+  },
+  metaList: {
+    margin: 0,
+    display: "grid",
+    gridTemplateColumns: "auto 1fr",
+    gap: "6px 12px",
+    fontSize: "13px",
+  },
+  dt: {
+    color: "#6b7672",
+    fontWeight: 600,
+  },
+  dd: {
+    margin: 0,
+    color: "#29332f",
+  },
+  mapLayout: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))",
+    gap: "16px",
+  },
+  mapCanvas: {
+    position: "relative",
+    minHeight: "280px",
+    borderRadius: "14px",
+    border: "1px solid #dcd6c9",
+    background: "radial-gradient(circle at top left, #eef4ef, #e4e9e2 65%, #dcd8cc)",
+  },
+  pin: {
+    position: "absolute",
+    transform: "translate(-50%, -50%)",
+    padding: "6px 12px",
+    borderRadius: "999px",
+    border: "1px solid #1f4d3e",
+    background: "#ffffff",
+    color: "#1f4d3e",
+    fontSize: "12px",
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+  pinActive: {
+    background: "#1f4d3e",
+    color: "#ffffff",
+  },
+  bodyText: {
+    margin: "0 0 10px",
+    fontSize: "14px",
+    lineHeight: 1.55,
+    color: "#37433f",
+  },
+  form: {
+    marginTop: "16px",
+    display: "flex",
+    flexDirection: "column",
+    gap: "16px",
+  },
+  formGrid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))",
+    gap: "14px",
+  },
+  field: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "6px",
+  },
+  fieldLabel: {
+    fontSize: "13px",
+    fontWeight: 600,
+    color: "#2c3733",
+  },
+  input: {
+    padding: "10px 12px",
+    borderRadius: "10px",
+    border: "1px solid #cfc9bc",
+    fontSize: "14px",
+  },
+  textarea: {
+    padding: "10px 12px",
+    borderRadius: "10px",
+    border: "1px solid #cfc9bc",
+    fontSize: "14px",
+    resize: "vertical",
+  },
+  checkboxRow: {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: "10px",
+    fontSize: "14px",
+    color: "#2e3935",
+  },
+  primaryBtn: {
+    alignSelf: "flex-start",
+    padding: "11px 20px",
+    borderRadius: "10px",
+    border: "none",
+    background: "#1f4d3e",
+    color: "#ffffff",
+    fontSize: "14px",
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+  approveBtn: {
+    padding: "8px 14px",
+    borderRadius: "8px",
+    border: "none",
+    background: "#1f4d3e",
+    color: "#ffffff",
+    fontSize: "13px",
+    fontWeight: 600,
+    cursor: "pointer",
+  },
+  secondaryBtn: {
+    padding: "8px 14px",
+    borderRadius: "8px",
+    border: "1px solid #cfc9bc",
+    background: "#ffffff",
+    color: "#2c3733",
+    fontSize: "13px",
+    fontWeight: 500,
+    cursor: "pointer",
+  },
+  actionRow: {
+    display: "flex",
+    gap: "8px",
+    marginTop: "14px",
+  },
+  auditList: {
+    margin: "8px 0 0",
+    paddingLeft: "18px",
+    fontSize: "12px",
+    color: "#57635f",
+  },
+};
