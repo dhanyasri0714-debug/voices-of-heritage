@@ -1,24 +1,35 @@
-const languages = [
-  {
-    id: "lang-1",
-    name: "Irula (Sample)",
-    family: "Dravidian",
-    region: "Nilgiris / Eastern Ghats (Approx.)",
-    coords: { x: 42, y: 74 },
-    history: "Oral traditions and folk songs passed across village elders.",
-    culture: "Harvest songs, forest knowledge, and seasonal gatherings."
-  },
-  {
-    id: "lang-2",
-    name: "Kurumba (Sample)",
-    family: "Dravidian",
-    region: "Western Ghats Foothills (Approx.)",
-    coords: { x: 31, y: 68 },
-    history: "Regional dialects with distinct kinship terms and proverbs.",
-    culture: "Craft traditions, beadwork stories, and community chants."
-  }
-];
+import { getSupabaseAdmin } from "./_supabase.js";
 
-export default function handler(_req, res) {
-  res.status(200).json({ languages });
+export default async function handler(req, res) {
+  if (req.method !== "GET") {
+    return res.status(405).json({ error: "Method not allowed" });
+  }
+
+  try {
+    const supabase = getSupabaseAdmin();
+    const { data, error } = await supabase
+      .from("languages")
+      .select("id, name, region, status, speakers_approx")
+      .order("name", { ascending: true });
+
+    if (error) {
+      return res.status(500).json({ error: error.message });
+    }
+
+    const languages = (data || []).map((row, idx) => ({
+      id: row.id,
+      name: row.name,
+      family: "Dravidian",
+      region: row.region || "",
+      status: row.status,
+      speakersApprox: row.speakers_approx ?? 0,
+      coords: idx === 0 ? { x: 42, y: 74 } : { x: 31, y: 68 },
+      history: "",
+      culture: "",
+    }));
+
+    return res.status(200).json({ languages });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
 }
