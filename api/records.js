@@ -1,4 +1,4 @@
-import { getSupabaseAdmin } from "./_supabase.js";
+import { getSupabaseAdmin } from "./supabase.js";
 
 const ROLE_TIERS = {
   public: ["public"],
