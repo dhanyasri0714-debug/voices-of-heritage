@@ -1,7 +1,6 @@
 <p align="center">
-  <img src="./assets/banner.png" alt="Voices of Heritage — Save the Voices Before They Disappear" width="100%" />
+  <img src="./docs/screenshots/banner.png" alt="Voices of Heritage — Save the Voices Before They Disappear" width="100%" />
 </p>
-
 # Voices of Heritage
 
 A community-controlled endangered language archive with multi-tier access controls (`private`, `family`, `community`, `public`), consent-first contribution, human-reviewed transcripts, and an approximate regional map.
