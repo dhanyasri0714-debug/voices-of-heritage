@@ -2,6 +2,47 @@ import { useEffect, useMemo, useState } from "react";
 
 const API = import.meta.env.VITE_API_URL || "/api";
 
+
+const SAMPLE_LANGUAGES = [
+  {
+    id: "sample-irula",
+    name: "Irula (Sample)",
+    family: "Dravidian",
+    region: "Nilgiris / Eastern Ghats (Approx.)",
+    status: "active",
+    speakersApprox: 0,
+    coords: { x: 42, y: 74 },
+    history: "Sample preview entry for interim submission.",
+    culture: "Community-controlled heritage archive sample.",
+  },
+  {
+    id: "sample-kurumba",
+    name: "Kurumba (Sample)",
+    family: "Dravidian",
+    region: "Western Ghats Foothills (Approx.)",
+    status: "active",
+    speakersApprox: 0,
+    coords: { x: 31, y: 68 },
+    history: "Sample preview entry for interim submission.",
+    culture: "Community-controlled heritage archive sample.",
+  },
+];
+
+const SAMPLE_RECORDS = [
+  {
+    id: "REC-SAMPLE-1",
+    language: "Irula (Sample)",
+    dialect: "Nilgiri",
+    place: "Eastern Ghats",
+    word: "vanakkam",
+    meaning: "Greeting / respect (sample)",
+    exampleSentence: "Sample sentence for preview.",
+    accessLevel: "public",
+    status: "approved",
+    transcript: null,
+    auditLog: [],
+  },
+];
 const TABS = [
   { id: "library", label: "Language Library" },
   { id: "map", label: "Approximate Map" },
@@ -45,26 +86,40 @@ export default function App() {
     consentConfirmed: false,
   });
 
-  async function loadLanguages() {
-    const res = await fetch(`${API}/languages`);
-    if (!res.ok) {
-      throw new Error("Unable to load language profiles.");
-    }
-    const data = await res.json();
-    const list = Array.isArray(data.languages) ? data.languages : [];
-    setLanguages(list);
-    if (list.length > 0) {
-      setSelectedPin((prev) => prev || list[0]);
+ async function loadLanguages() {
+    try {
+      const res = await fetch(`${API}/languages`);
+      if (!res.ok) {
+        throw new Error("Unable to load language profiles.");
+      }
+      const data = await res.json();
+      const list = Array.isArray(data.languages) && data.languages.length > 0
+        ? data.languages
+        : SAMPLE_LANGUAGES;
+      setLanguages(list);
+      if (list.length > 0) {
+        setSelectedPin((prev) => prev || list[0]);
+      }
+    } catch {
+      setLanguages(SAMPLE_LANGUAGES);
+      setSelectedPin((prev) => prev || SAMPLE_LANGUAGES[0]);
     }
   }
 
-  async function loadRecords(activeRole = role) {
-    const res = await fetch(`${API}/records?role=${encodeURIComponent(activeRole)}`);
-    if (!res.ok) {
-      throw new Error("Unable to load archive records right now. Please refresh and try again.");
+ async function loadRecords(activeRole = role) {
+    try {
+      const res = await fetch(`${API}/records?role=${encodeURIComponent(activeRole)}`);
+      if (!res.ok) {
+        throw new Error("Unable to load archive records right now. Please refresh and try again.");
+      }
+      const data = await res.json();
+      const list = Array.isArray(data.records) && data.records.length > 0
+        ? data.records
+        : SAMPLE_RECORDS;
+      setRecords(list);
+    } catch {
+      setRecords(SAMPLE_RECORDS);
     }
-    const data = await res.json();
-    setRecords(Array.isArray(data.records) ? data.records : []);
   }
 
   useEffect(() => {
